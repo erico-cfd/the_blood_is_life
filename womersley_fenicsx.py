@@ -25,7 +25,9 @@ from basix.ufl import element as basix_element, mixed_element
 gmsh.initialize()
 gmsh.option.setNumber("General.Verbosity", 0)
 gmsh.model.add("hemi_equilateral")
-h = 0.005
+h = 0.010
+
+print('h =', h)
 
 pts = [
     gmsh.model.geo.addPoint(0.0, 0.0,            0.0, h),
@@ -200,14 +202,14 @@ th_nodes = np.where(wa_nodes > 1e-10,
 fig, axes = plt.subplots(1, 2, figsize=(12, 5))
 fig.suptitle(f"Womersley flow — hemi-equilateral triangle,  alpha = {alpha_show}", fontsize=13)
 
-im0 = axes[0].tripcolor(triang, wa_nodes, cmap="magma", shading="gouraud")
+im0 = axes[0].tripcolor(triang, wa_nodes, cmap="gray", shading="gouraud")
 plt.colorbar(im0, ax=axes[0], label="$w_a$")
 axes[0].tricontour(triang, wa_nodes, levels=8, colors="white", linewidths=0.5)
 axes[0].set_title("Velocity amplitude $w_a(x,y)$")
 axes[0].set_xlabel("x");  axes[0].set_ylabel("y");  axes[0].set_aspect("equal")
 
-im1 = axes[1].tripcolor(triang, th_nodes, cmap="RdBu", shading="gouraud")
-plt.colorbar(im1, ax=axes[1], label=r"$\theta$ (rad)")
+im1 = axes[1].tripcolor(triang, th_nodes / (np.pi/2), cmap="gray_r", shading="gouraud")
+plt.colorbar(im1, ax=axes[1], label=r"$\theta\,/\,(\pi/2)$")
 axes[1].set_title(r"Phase angle $\theta(x,y)$")
 axes[1].set_xlabel("x");  axes[1].set_ylabel("y");  axes[1].set_aspect("equal")
 
@@ -225,67 +227,15 @@ ax1.set_xlabel(r"$\alpha$");  ax1.set_ylabel(r"$\bar{w}_a$")
 ax1.set_title("Mean velocity amplitude")
 ax1.legend();  ax1.grid(True, linestyle="--", alpha=0.6)
 
-ax2.plot(alphas, th_ana, "k-", lw=2, label="Analytical (series)")
-ax2.plot(alphas, th_fem, "ro", ms=5, label="FEM (FEniCSx)")
-ax2.axhline(-np.pi/2, color="gray", ls="--", lw=0.8, label=r"$-\pi/2$ limit")
-ax2.set_xlabel(r"$\alpha$");  ax2.set_ylabel(r"$\bar{\theta}$ (rad)")
-ax2.set_title("Mean phase angle")
-ax2.legend();  ax2.grid(True, linestyle="--", alpha=0.6)
+ax2.plot(alphas, th_ana / (np.pi/2), "k-", lw=2, label="Analytical (series)")
+ax2.plot(alphas, th_fem / (np.pi/2), "ro", ms=5, label="FEM (FEniCSx)")
+ax2.axhline(-1.0, color="gray", ls="--", lw=0.8, label=r"$-1$ limit")
+ax2.set_ylabel(r"$\bar{\theta}\,/\,(\pi/2)$")
 
 plt.tight_layout()
 plt.savefig("womersley_validation_fem.png", dpi=150)
 print("Saved: womersley_validation_fem.png")
 
 plt.show()
-
-# ── 12. Animation ─────────────────────────────────────────────────────────
-from matplotlib.animation import FuncAnimation, PillowWriter
-
-alpha_anim = np.linspace(0.0, 50.0, 50)
-
-print("\nPre-computing fields for animation...")
-wa_frames = []
-th_frames = []
-for k, alpha in enumerate(alpha_anim):
-    wc_a, ws_a = solve_womersley(alpha)
-    wc_p = Function(V1);  wc_p.interpolate(wc_a)
-    ws_p = Function(V1);  ws_p.interpolate(ws_a)
-    wa_fr = np.hypot(wc_p.x.array, ws_p.x.array)
-    wa_frames.append(wa_fr.copy())
-    th_frames.append(np.where(wa_fr > 1e-10,
-                              -np.arctan2(ws_p.x.array, wc_p.x.array),
-                              0.0).copy())
-    print(f"  frame {k+1:02d}/{len(alpha_anim)}  alpha={alpha:.1f}")
-
-wa_max = max(f.max() for f in wa_frames)
-th_min = min(f.min() for f in th_frames)
-th_max = max(f.max() for f in th_frames)
-
-fig_a, axs_a = plt.subplots(1, 2, figsize=(12, 5))
-
-tc0 = axs_a[0].tripcolor(triang, wa_frames[0], cmap="magma",
-                          shading="gouraud", vmin=0, vmax=wa_max)
-plt.colorbar(tc0, ax=axs_a[0], label="$w_a$")
-axs_a[0].set_aspect("equal");  axs_a[0].set_xlabel("x");  axs_a[0].set_ylabel("y")
-axs_a[0].set_title("Velocity amplitude $w_a(x,y)$")
-
-tc1 = axs_a[1].tripcolor(triang, th_frames[0], cmap="RdBu",
-                          shading="gouraud", vmin=th_min, vmax=th_max)
-plt.colorbar(tc1, ax=axs_a[1], label=r"$\theta$ (rad)")
-axs_a[1].set_aspect("equal");  axs_a[1].set_xlabel("x");  axs_a[1].set_ylabel("y")
-axs_a[1].set_title(r"Phase angle $\theta(x,y)$")
-
-sup = fig_a.suptitle(f"Womersley flow  —  α = {alpha_anim[0]:.1f}", fontsize=13)
-plt.tight_layout()
-
-def update(frame):
-    tc0.set_array(wa_frames[frame])
-    tc1.set_array(th_frames[frame])
-    sup.set_text(f"Womersley flow  —  α = {alpha_anim[frame]:.1f}")
-    return tc0, tc1, sup
-
-anim = FuncAnimation(fig_a, update, frames=len(alpha_anim), interval=150, blit=False)
-anim.save("womersley_animation.gif", writer=PillowWriter(fps=8), dpi=100)
-print("Saved: womersley_animation.gif")
 
 print("\nDone.")
