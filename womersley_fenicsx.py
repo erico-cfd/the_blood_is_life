@@ -161,32 +161,71 @@ triang     = mtri.Triangulation(dof_coords[:, 0], dof_coords[:, 1], triangles=ce
 
 tri_x = [0.0, 1.0, 1.0, 0.0]
 tri_y = [0.0, 0.0, 1.0/np.sqrt(3), 0.0]
-# ── 9. Iso-amplitude lines ────────────────────────────────────────────────
+
+# ── 9. Iso-amplitude and iso-theta lines ──────────────────────────────────
 alphas_iso = [5.0, 20.0]
+fractions  = np.array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9])
 
-fig, axes = plt.subplots(1, 2, figsize=(12, 5), facecolor="white")
-
-for ax, alpha in zip(axes, alphas_iso):
+# Pre-compute fields once for both alphas
+fields_iso = {}
+for alpha in alphas_iso:
     print(f"\nComputing field for alpha={alpha}...")
     wc_s, ws_s = solve_womersley(alpha)
     wc_s_p1 = Function(V1);  wc_s_p1.interpolate(wc_s)
     ws_s_p1 = Function(V1);  ws_s_p1.interpolate(ws_s)
     wa_s = np.hypot(wc_s_p1.x.array, ws_s_p1.x.array)
+    th_s = np.where(wa_s > 1e-10,
+                    -np.arctan2(ws_s_p1.x.array, wc_s_p1.x.array), 0.0)
+    fields_iso[alpha] = (wa_s, th_s)
+    print(f"  wa_max = {wa_s.max():.6f},  th_min = {th_s.min():.6f}")
+# ── 9a. Iso-amplitude ─────────────────────────────────────────────────────
+from matplotlib.lines import Line2D
 
-    levels = np.array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]) * wa_s.max()
-    print(f"  wa_max = {wa_s.max():.6f}  ->  levels: {np.round(levels, 6)}")
+fig, axes = plt.subplots(1, 2, figsize=(12, 5), facecolor="white")
+for ax, alpha in zip(axes, alphas_iso):
+    wa_s, _ = fields_iso[alpha]
+    levels_wa = np.sort(fractions * wa_s.max())
 
     ax.set_facecolor("white")
-    ax.tricontour(triang, wa_s, levels=levels, colors="black", linewidths=0.8)
-
+    ax.tricontour(triang, wa_s, levels=levels_wa, colors="black", linewidths=0.8)
     ax.plot(tri_x, tri_y, "k-", lw=1.5)
     ax.set_aspect("equal")
-    ax.axis("off")
-    ax.set_title(rf"$\alpha = {int(alpha)}$", fontsize=14)
+    ax.set_xlabel("$x$")
+    ax.set_ylabel("$y$")
+    ax.set_title(rf"Iso-amplitude — $\alpha = {int(alpha)}$", fontsize=13)
+
+    legend_handles = [Line2D([0], [0], color="black", lw=0.8,
+                             label=f"{int(round(p * 100))}% of $w_{{a,\mathrm{{max}}}}$")
+                      for p in fractions]
+    ax.legend(handles=legend_handles, fontsize=7, loc="upper left")
 
 plt.tight_layout()
 plt.savefig("iso_amplitude_lines.png", dpi=150, bbox_inches="tight", facecolor="white")
 print("\nSaved: iso_amplitude_lines.png")
+
+# ── 9b. Iso-theta ─────────────────────────────────────────────────────────
+fig, axes = plt.subplots(1, 2, figsize=(12, 5), facecolor="white")
+for ax, alpha in zip(axes, alphas_iso):
+    _, th_s = fields_iso[alpha]
+    th_min    = th_s.min()
+    levels_th = np.sort(fractions * th_min)
+
+    ax.set_facecolor("white")
+    ax.tricontour(triang, th_s, levels=levels_th, colors="black", linewidths=0.8)
+    ax.plot(tri_x, tri_y, "k-", lw=1.5)
+    ax.set_aspect("equal")
+    ax.set_xlabel("$x$")
+    ax.set_ylabel("$y$")
+    ax.set_title(rf"Iso-$\theta$ — $\alpha = {int(alpha)}$", fontsize=13)
+
+    legend_handles = [Line2D([0], [0], color="black", lw=0.8,
+                             label=f"{int(round(p * 100))}% of $\\theta_{{\\mathrm{{min}}}}$")
+                      for p in fractions]
+    ax.legend(handles=legend_handles, fontsize=7, loc="upper left")
+
+plt.tight_layout()
+plt.savefig("iso_theta_lines.png", dpi=150, bbox_inches="tight", facecolor="white")
+print("Saved: iso_theta_lines.png")
 # ── 10. Velocity field visualization ─────────────────────────────────────
 alpha_show = 5.0
 print(f"\nComputing velocity field for alpha = {alpha_show} ...")
@@ -230,7 +269,9 @@ ax1.legend();  ax1.grid(True, linestyle="--", alpha=0.6)
 ax2.plot(alphas, th_ana / (np.pi/2), "k-", lw=2, label="Analytical (series)")
 ax2.plot(alphas, th_fem / (np.pi/2), "ro", ms=5, label="FEM (FEniCSx)")
 ax2.axhline(-1.0, color="gray", ls="--", lw=0.8, label=r"$-1$ limit")
-ax2.set_ylabel(r"$\bar{\theta}\,/\,(\pi/2)$")
+ax2.set_xlabel(r"$\alpha$");  ax2.set_ylabel(r"$\bar{\theta}\,/\,(\pi/2)$")
+ax2.set_title("Mean phase angle")
+ax2.legend();  ax2.grid(True, linestyle="--", alpha=0.6)
 
 plt.tight_layout()
 plt.savefig("womersley_validation_fem.png", dpi=150)
