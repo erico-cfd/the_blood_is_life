@@ -3,7 +3,6 @@
 # Université Paris Saclay / Universidade de Brasilia (UnB)
 # FEniCSx simulation of Womersley flow in a hemi-equilateral
 # triangular duct (30-60-90 right triangle).
-# Validates: mean velocity amplitude w_a and phase angle theta vs alpha.
 #------------------------------------------------------------------------
 
 import numpy as np
@@ -12,7 +11,7 @@ import matplotlib.tri as mtri
 from mpi4py import MPI
 
 import gmsh
-from dolfinx.io import gmshio
+from dolfinx.io import gmsh as gmshio
 from dolfinx import fem, mesh as dmesh
 from dolfinx.fem.petsc import LinearProblem
 from dolfinx.fem import (functionspace, Function, Constant,
@@ -23,13 +22,10 @@ from ufl import dx, grad, inner, TrialFunction, TestFunction, split
 from basix.ufl import element as basix_element, mixed_element
 
 # ── 1. Mesh ───────────────────────────────────────────────────────────────
-# 30-60-90 hemi-equilateral triangle: (0,0), (1,0), (1, 1/sqrt(3))
-# Angles: 30 deg at origin, 90 deg at (1,0), 60 deg at (1, 1/sqrt(3))
-
 gmsh.initialize()
 gmsh.option.setNumber("General.Verbosity", 0)
 gmsh.model.add("hemi_equilateral")
-h = 0.025   # mesh element size
+h = 0.005
 
 pts = [
     gmsh.model.geo.addPoint(0.0, 0.0,            0.0, h),
@@ -44,23 +40,21 @@ lines = [
 surf = gmsh.model.geo.addPlaneSurface([gmsh.model.geo.addCurveLoop(lines)])
 gmsh.model.geo.synchronize()
 
-# Physical groups are required by dolfinx's gmshio
-gmsh.model.addPhysicalGroup(2, [surf],  tag=1)   # surface (domain)
-gmsh.model.addPhysicalGroup(1, lines,   tag=2)   # boundary lines
+gmsh.model.addPhysicalGroup(2, [surf], tag=1)
+gmsh.model.addPhysicalGroup(1, lines,  tag=2)
 
 gmsh.model.mesh.generate(2)
 
-domain, _, _ = gmshio.model_to_mesh(gmsh.model, MPI.COMM_WORLD, 0, gdim=2)
+domain, *_ = gmshio.model_to_mesh(gmsh.model, MPI.COMM_WORLD, 0, gdim=2)
 gmsh.finalize()
 
 # ── 2. Mixed function space W = (wc, ws) ─────────────────────────────────
 P2  = basix_element("Lagrange", domain.basix_cell(), 2)
 W   = functionspace(domain, mixed_element([P2, P2]))
 
-W0, _ = W.sub(0).collapse()   # collapsed space for wc
-W1, _ = W.sub(1).collapse()   # collapsed space for ws
+W0, _ = W.sub(0).collapse()
+W1, _ = W.sub(1).collapse()
 
-# All boundary facets -> homogeneous Dirichlet (no-slip)
 domain.topology.create_connectivity(domain.topology.dim - 1, domain.topology.dim)
 boundary_facets = dmesh.locate_entities_boundary(
     domain, domain.topology.dim - 1,
@@ -70,23 +64,15 @@ boundary_facets = dmesh.locate_entities_boundary(
 dofs_0 = locate_dofs_topological((W.sub(0), W0), domain.topology.dim - 1, boundary_facets)
 dofs_1 = locate_dofs_topological((W.sub(1), W1), domain.topology.dim - 1, boundary_facets)
 
-bc0 = dirichletbc(Function(W0), dofs_0, W.sub(0))   # zero by default
+bc0 = dirichletbc(Function(W0), dofs_0, W.sub(0))
 bc1 = dirichletbc(Function(W1), dofs_1, W.sub(1))
 bcs = [bc0, bc1]
 
-# ── 3. Domain area (sanity check) ─────────────────────────────────────────
+# ── 3. Domain area ────────────────────────────────────────────────────────
 A_area = assemble_scalar(form(Constant(domain, np.float64(1.0)) * dx))
 print(f"Mesh area:  {A_area:.6f}   (analytical sqrt(3)/6 = {np.sqrt(3)/6:.6f})")
 
 # ── 4. Womersley FEM solver ───────────────────────────────────────────────
-# Equations (eq. 11-12, normalized):
-#   nabla^2 wc - alpha^2 ws = -1
-#   nabla^2 ws + alpha^2 wc =  0
-#
-# Weak form (integration by parts, zero BCs):
-#   int(grad wc . grad vc) + alpha^2 int(ws vc) = int(vc)       [eq 1]
-#   int(grad ws . grad vs) - alpha^2 int(wc vs) = 0             [eq 2]
-
 def solve_womersley(alpha):
     uc, us = split(TrialFunction(W))
     vc, vs = split(TestFunction(W))
@@ -97,17 +83,21 @@ def solve_womersley(alpha):
     L = Constant(domain, np.float64(1.0)) * vc * dx
 
     prob = LinearProblem(a, L, bcs=bcs,
-                         petsc_options={"ksp_type": "preonly", "pc_type": "lu"})
+                         petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
+                         petsc_options_prefix="womersley_")
     wh = prob.solve()
-    return wh.sub(0).collapse(), wh.sub(1).collapse()
+    wh.x.scatter_forward()
+    wc_h = Function(W0);  wc_h.interpolate(wh.sub(0));  wc_h.x.scatter_forward()
+    ws_h = Function(W1);  ws_h.interpolate(wh.sub(1));  ws_h.x.scatter_forward()
+    return wc_h, ws_h
 
 def mean_val(f):
     return assemble_scalar(form(f * dx)) / A_area
 
-# ── 5. Analytical solution (series, eq. 27-29) ───────────────────────────
+# ── 5. Analytical solution ────────────────────────────────────────────────
 def analytical_wbar(alpha, N=40):
-    A_an  = np.sqrt(3) / 6
-    I2    = np.sqrt(3) / 8
+    A_an = np.sqrt(3) / 6
+    I2   = np.sqrt(3) / 8
     wc = ws = 0.0
     for m in range(1, N + 1):
         for n in range(1, N + 1):
@@ -120,16 +110,16 @@ def analytical_wbar(alpha, N=40):
                 continue
             fac = Imn**2 / I2
             den = lmn**2 + alpha**4
-            wc += lmn       / den * fac
-            ws += alpha**2  / den * fac
+            wc += lmn      / den * fac
+            ws += alpha**2 / den * fac
     return wc / A_an, ws / A_an
 
-# ── 6. Validation sweep: alpha from 0 to 100 ─────────────────────────────
-alphas   = np.linspace(0.0, 100.0, 50)
-wa_fem   = np.empty(len(alphas))
-th_fem   = np.empty(len(alphas))
-wa_ana   = np.empty(len(alphas))
-th_ana   = np.empty(len(alphas))
+# ── 6. Validation sweep ───────────────────────────────────────────────────
+alphas = np.linspace(0.0, 100.0, 50)
+wa_fem = np.empty(len(alphas))
+th_fem = np.empty(len(alphas))
+wa_ana = np.empty(len(alphas))
+th_ana = np.empty(len(alphas))
 
 print("\nRunning sweep (FEM + analytical)...")
 for i, alpha in enumerate(alphas):
@@ -145,59 +135,100 @@ for i, alpha in enumerate(alphas):
     print(f"  alpha={alpha:6.1f}  w_a: FEM={wa_fem[i]:.5f}  Ana={wa_ana[i]:.5f}  "
           f"theta: FEM={th_fem[i]:.4f}  Ana={th_ana[i]:.4f}")
 
-# ── 7. Velocity field visualization for a chosen alpha ────────────────────
+# ── 7. Export to txt ──────────────────────────────────────────────────────
+np.savetxt("wa_barra_comparison.txt",
+           np.column_stack([alphas, wa_ana, wa_fem]),
+           header="alpha   wa_analytical   wa_FEM",
+           fmt="%.8f")
+print("Saved: wa_barra_comparison.txt")
+
+np.savetxt("theta_barra_comparison.txt",
+           np.column_stack([alphas, th_ana, th_fem]),
+           header="alpha   theta_analytical   theta_FEM",
+           fmt="%.8f")
+print("Saved: theta_barra_comparison.txt")
+
+# ── 8. P1 space and triangulation ─────────────────────────────────────────
+P1 = basix_element("Lagrange", domain.basix_cell(), 1)
+V1 = functionspace(domain, P1)
+
+dof_coords = V1.tabulate_dof_coordinates()[:, :2]
+n_cells    = domain.topology.index_map(2).size_local
+cells      = np.array([V1.dofmap.cell_dofs(i) for i in range(n_cells)])
+triang     = mtri.Triangulation(dof_coords[:, 0], dof_coords[:, 1], triangles=cells)
+
+tri_x = [0.0, 1.0, 1.0, 0.0]
+tri_y = [0.0, 0.0, 1.0/np.sqrt(3), 0.0]
+# ── 9. Iso-amplitude lines ────────────────────────────────────────────────
+alphas_iso = [5.0, 20.0]
+
+fig, axes = plt.subplots(1, 2, figsize=(12, 5), facecolor="white")
+
+for ax, alpha in zip(axes, alphas_iso):
+    print(f"\nComputing field for alpha={alpha}...")
+    wc_s, ws_s = solve_womersley(alpha)
+    wc_s_p1 = Function(V1);  wc_s_p1.interpolate(wc_s)
+    ws_s_p1 = Function(V1);  ws_s_p1.interpolate(ws_s)
+    wa_s = np.hypot(wc_s_p1.x.array, ws_s_p1.x.array)
+
+    levels = np.array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]) * wa_s.max()
+    print(f"  wa_max = {wa_s.max():.6f}  ->  levels: {np.round(levels, 6)}")
+
+    ax.set_facecolor("white")
+    ax.tricontour(triang, wa_s, levels=levels, colors="black", linewidths=0.8)
+
+    ax.plot(tri_x, tri_y, "k-", lw=1.5)
+    ax.set_aspect("equal")
+    ax.axis("off")
+    ax.set_title(rf"$\alpha = {int(alpha)}$", fontsize=14)
+
+plt.tight_layout()
+plt.savefig("iso_amplitude_lines.png", dpi=150, bbox_inches="tight", facecolor="white")
+print("\nSaved: iso_amplitude_lines.png")
+# ── 10. Velocity field visualization ─────────────────────────────────────
 alpha_show = 5.0
 print(f"\nComputing velocity field for alpha = {alpha_show} ...")
 wc_f, ws_f = solve_womersley(alpha_show)
-
-# Interpolate to P1 for clean visualization
-P1 = basix_element("Lagrange", domain.basix_cell(), 1)
-V1 = functionspace(domain, P1)
 
 wc_p1 = Function(V1);  wc_p1.interpolate(wc_f)
 ws_p1 = Function(V1);  ws_p1.interpolate(ws_f)
 
 wa_nodes = np.hypot(wc_p1.x.array, ws_p1.x.array)
-th_nodes = -np.arctan2(ws_p1.x.array, wc_p1.x.array)
-
-# Triangulation from mesh geometry dofmap
-dof_coords = V1.tabulate_dof_coordinates()[:, :2]
-triang     = mtri.Triangulation(dof_coords[:, 0], dof_coords[:, 1])
+th_nodes = np.where(wa_nodes > 1e-10,
+                    -np.arctan2(ws_p1.x.array, wc_p1.x.array), 0.0)
 
 fig, axes = plt.subplots(1, 2, figsize=(12, 5))
 fig.suptitle(f"Womersley flow — hemi-equilateral triangle,  alpha = {alpha_show}", fontsize=13)
 
-im0 = axes[0].tripcolor(triang, wa_nodes, cmap="viridis", shading="gouraud")
+im0 = axes[0].tripcolor(triang, wa_nodes, cmap="magma", shading="gouraud")
 plt.colorbar(im0, ax=axes[0], label="$w_a$")
 axes[0].tricontour(triang, wa_nodes, levels=8, colors="white", linewidths=0.5)
 axes[0].set_title("Velocity amplitude $w_a(x,y)$")
-axes[0].set_xlabel("x");  axes[0].set_ylabel("y")
-axes[0].set_aspect("equal")
+axes[0].set_xlabel("x");  axes[0].set_ylabel("y");  axes[0].set_aspect("equal")
 
 im1 = axes[1].tripcolor(triang, th_nodes, cmap="RdBu", shading="gouraud")
 plt.colorbar(im1, ax=axes[1], label=r"$\theta$ (rad)")
 axes[1].set_title(r"Phase angle $\theta(x,y)$")
-axes[1].set_xlabel("x");  axes[1].set_ylabel("y")
-axes[1].set_aspect("equal")
+axes[1].set_xlabel("x");  axes[1].set_ylabel("y");  axes[1].set_aspect("equal")
 
 plt.tight_layout()
 plt.savefig("velocity_field.png", dpi=150)
 print("Saved: velocity_field.png")
 
-# ── 8. Validation plots: FEM vs analytical ────────────────────────────────
+# ── 11. Validation plots ──────────────────────────────────────────────────
 fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
 fig.suptitle("Womersley flow — validation: FEM vs analytical series", fontsize=13)
 
-ax1.plot(alphas, wa_ana, "k-",  lw=2,   label="Analytical (series)")
-ax1.plot(alphas, wa_fem, "bo",  ms=5,   label="FEM (FEniCSx)")
-ax1.set_xlabel(r"$\alpha$");   ax1.set_ylabel(r"$\bar{w}_a$")
+ax1.plot(alphas, wa_ana, "k-", lw=2, label="Analytical (series)")
+ax1.plot(alphas, wa_fem, "bo", ms=5, label="FEM (FEniCSx)")
+ax1.set_xlabel(r"$\alpha$");  ax1.set_ylabel(r"$\bar{w}_a$")
 ax1.set_title("Mean velocity amplitude")
 ax1.legend();  ax1.grid(True, linestyle="--", alpha=0.6)
 
-ax2.plot(alphas, th_ana, "k-",  lw=2,   label="Analytical (series)")
-ax2.plot(alphas, th_fem, "ro",  ms=5,   label="FEM (FEniCSx)")
+ax2.plot(alphas, th_ana, "k-", lw=2, label="Analytical (series)")
+ax2.plot(alphas, th_fem, "ro", ms=5, label="FEM (FEniCSx)")
 ax2.axhline(-np.pi/2, color="gray", ls="--", lw=0.8, label=r"$-\pi/2$ limit")
-ax2.set_xlabel(r"$\alpha$");   ax2.set_ylabel(r"$\bar{\theta}$ (rad)")
+ax2.set_xlabel(r"$\alpha$");  ax2.set_ylabel(r"$\bar{\theta}$ (rad)")
 ax2.set_title("Mean phase angle")
 ax2.legend();  ax2.grid(True, linestyle="--", alpha=0.6)
 
@@ -207,20 +238,23 @@ print("Saved: womersley_validation_fem.png")
 
 plt.show()
 
-# ── 9. Animation: w_a and theta fields as alpha increases ─────────────────
+# ── 12. Animation ─────────────────────────────────────────────────────────
 from matplotlib.animation import FuncAnimation, PillowWriter
 
 alpha_anim = np.linspace(0.0, 50.0, 50)
 
-print("\nPre-computing fields for animation (this may take a few minutes)...")
+print("\nPre-computing fields for animation...")
 wa_frames = []
 th_frames = []
 for k, alpha in enumerate(alpha_anim):
     wc_a, ws_a = solve_womersley(alpha)
     wc_p = Function(V1);  wc_p.interpolate(wc_a)
     ws_p = Function(V1);  ws_p.interpolate(ws_a)
-    wa_frames.append(np.hypot(wc_p.x.array, ws_p.x.array).copy())
-    th_frames.append(-np.arctan2(ws_p.x.array, wc_p.x.array).copy())
+    wa_fr = np.hypot(wc_p.x.array, ws_p.x.array)
+    wa_frames.append(wa_fr.copy())
+    th_frames.append(np.where(wa_fr > 1e-10,
+                              -np.arctan2(ws_p.x.array, wc_p.x.array),
+                              0.0).copy())
     print(f"  frame {k+1:02d}/{len(alpha_anim)}  alpha={alpha:.1f}")
 
 wa_max = max(f.max() for f in wa_frames)
@@ -229,7 +263,7 @@ th_max = max(f.max() for f in th_frames)
 
 fig_a, axs_a = plt.subplots(1, 2, figsize=(12, 5))
 
-tc0 = axs_a[0].tripcolor(triang, wa_frames[0], cmap="viridis",
+tc0 = axs_a[0].tripcolor(triang, wa_frames[0], cmap="magma",
                           shading="gouraud", vmin=0, vmax=wa_max)
 plt.colorbar(tc0, ax=axs_a[0], label="$w_a$")
 axs_a[0].set_aspect("equal");  axs_a[0].set_xlabel("x");  axs_a[0].set_ylabel("y")
@@ -251,12 +285,7 @@ def update(frame):
     return tc0, tc1, sup
 
 anim = FuncAnimation(fig_a, update, frames=len(alpha_anim), interval=150, blit=False)
-
-# Save as GIF (requires Pillow: pip install Pillow)
 anim.save("womersley_animation.gif", writer=PillowWriter(fps=8), dpi=100)
 print("Saved: womersley_animation.gif")
-
-# To save as MP4 instead (requires ffmpeg installed):
-# anim.save("womersley_animation.mp4", fps=8, dpi=100)
 
 print("\nDone.")
