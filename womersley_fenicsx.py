@@ -204,6 +204,8 @@ plt.savefig("iso_amplitude_lines.png", dpi=150, bbox_inches="tight", facecolor="
 print("\nSaved: iso_amplitude_lines.png")
 
 # ── 9b. Iso-theta ─────────────────────────────────────────────────────────
+
+
 fig, axes = plt.subplots(1, 2, figsize=(12, 5), facecolor="white")
 for ax, alpha in zip(axes, alphas_iso):
     _, th_s = fields_iso[alpha]
