@@ -1,15 +1,16 @@
 #------------------------------------------------------------------------
-# Author: Erico Lopes de Souza
+# Author: Erico Lopes de Souza 01/07/2026
 # Université Paris Saclay / Universidade de Brasilia (UnB)
 # FEniCSx simulation of Womersley flow in a hemi-equilateral
 # triangular duct (30-60-90 right triangle).
+# GOOD MORNING WORLD !!!
 #------------------------------------------------------------------------
 
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.tri as mtri
 from mpi4py import MPI
-
+# print("MPI size:", MPI.COMM_WORLD.size, "rank:", MPI.COMM_WORLD.rank)
 import gmsh
 from dolfinx.io import gmsh as gmshio
 from dolfinx import fem, mesh as dmesh
@@ -161,6 +162,33 @@ triang     = mtri.Triangulation(dof_coords[:, 0], dof_coords[:, 1], triangles=ce
 
 tri_x = [0.0, 1.0, 1.0, 0.0]
 tri_y = [0.0, 0.0, 1.0/np.sqrt(3), 0.0]
+# ── 9. Spatial sweep: wa_max and th_min vs alpha ──────────────────────────
+alphas_sweep  = np.arange(0.0, 20.5, 0.5)
+wa_max_sweep  = np.empty(len(alphas_sweep))
+th_min_sweep  = np.empty(len(alphas_sweep))
+
+print("\nSpatial sweep: wa_max and th_min vs alpha...")
+for i, alpha in enumerate(alphas_sweep):
+    wc_s, ws_s = solve_womersley(alpha)
+    wc_p = Function(V1);  wc_p.interpolate(wc_s)
+    ws_p = Function(V1);  ws_p.interpolate(ws_s)
+    wa_s = np.hypot(wc_p.x.array, ws_p.x.array)
+    th_s = np.where(wa_s > 1e-10, -np.arctan2(ws_p.x.array, wc_p.x.array), 0.0)
+    wa_max_sweep[i] = wa_s.max()
+    th_min_sweep[i] = th_s.min()
+    print(f"  alpha={alpha:4.1f}  wa_max={wa_max_sweep[i]:.6f}  th_min={th_min_sweep[i]:.6f} rad")
+
+np.savetxt("wa_max_vs_alpha.txt",
+           np.column_stack([alphas_sweep, wa_max_sweep]),
+           header="alpha   wa_max",
+           fmt="%.8f")
+print("Saved: wa_max_vs_alpha.txt")
+
+np.savetxt("th_min_vs_alpha.txt",
+           np.column_stack([alphas_sweep, th_min_sweep]),
+           header="alpha   th_min_rad",
+           fmt="%.8f")
+print("Saved: th_min_vs_alpha.txt")
 
 # ── 9. Iso-amplitude and iso-theta lines ──────────────────────────────────
 alphas_iso = [5.0, 20.0]
